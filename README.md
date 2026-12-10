@@ -318,7 +318,11 @@ Each step in the diagram is detailed below:
 }
 ```
 
-The JWS is signed with $IdP_\text{ak-priv}$, so the `alg` parameter in its header is the **signature** algorithm of the attestation signing key ($IdP_\text{ak}$), e.g., `ES256` or `RS256` — not a digest algorithm. The hash algorithm used for hashing the challenge and computing the subject key digest is written `hash_alg(alg)` and is derived from it (e.g. SHA-256 for `ES256`/`RS256`, SHA-384 for `ES384`). The IdP MUST store `alg` with the attestation key; neither the attestation statement nor the binding statement repeats it.
+The JWS is signed with $IdP_\text{ak-priv}$, so the `alg` parameter in its header is the **signature** algorithm of the attestation signing key ($IdP_\text{ak}$), e.g., `ES256` or `RS256` — not a digest algorithm. No hash algorithm is derived from `alg`. The IdP MUST store `alg` with the attestation key; neither the attestation statement nor the binding statement repeats it.
+
+Digests inside an attestation statement name their hash algorithm. A *tagged digest* is a [TPMT\_HA](https://trustedcomputinggroup.org/wp-content/uploads/Trusted-Platform-Module-2.0-Library-Part-2-Structures_Version-185_pub.pdf) structure: the 2-byte big-endian TPM hash algorithm identifier (`0x000B` for SHA-256, `0x000C` for SHA-384, `0x000D` for SHA-512), followed by the digest. This is how a TPM already encodes the name of the certified key in `certifyInfo.name`. Below, `tagged_hash(x)` is the tagged digest of `x`, and the party that produces the statement chooses the hash algorithm. A tagged digest *matches* an input if the IdP accepts the identified algorithm, the digest has that algorithm's length, and the digest equals the hash of the input under that algorithm. The IdP MUST NOT accept SHA-1.
+
+The key digest that the IdP shares with the RP is a JWK Thumbprint and always uses SHA-256, so the browser, the LKH, the IdP and the RP compute the same digest without having to agree on an algorithm first. It is the same JWK Thumbprint that DBSC uses for `provider_key`.
 
 The attestation statement format is defined as follows depending on `fmt`. IdP session registration and RP session binding use the same attestation construction; they differ in the subject key being certified ($IdP_\text{sk-pub}$ vs. $RP_\text{sk-pub}$), in the corresponding server challenge, and in which fields are carried on the wire — the registration statement below declares `fmt` and takes `alg` from the header of the enclosing JWS, while the [binding statement](#relying-partys-session-initialization) carries neither because by then the IdP holds both as stored session state:
 
@@ -348,15 +352,15 @@ For `SECURE_ENCLAVE`:
 }
 ```
 
-*  **fmt**: The format of the presented attestation statement (e.g., `TPM`, `SECURE_ENCLAVE`, or extensible local key helper formats such as `KEYGUARD`). The attestation format is decoupled from the host operating system. Any attestation format **MUST** ensure that the signed bytes in `stmt` cryptographically commit to both `hash(challenge, hash_alg(alg))` and `sub_key`, as both `TPM` and `SECURE_ENCLAVE` do. The IdP **MUST** store this value with the attestation key record; it is the value the [binding statement validation](#binding-statement-validation) branches on.
+*  **fmt**: The format of the presented attestation statement (e.g., `TPM`, `SECURE_ENCLAVE`, or extensible local key helper formats such as `KEYGUARD`). The attestation format is decoupled from the host operating system. Any attestation format **MUST** ensure that the signed bytes in `stmt` cryptographically commit to both `challenge` and `sub_key`, as both `TPM` and `SECURE_ENCLAVE` do. The IdP **MUST** store this value with the attestation key record; it is the value the [binding statement validation](#binding-statement-validation) branches on.
 *  **stmt**: The attestation statement payload encoded in Base64URL:
-   * If `fmt` is `TPM`, it is the [TPMS\_ATTEST](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-01.38.pdf#page=126) object certifying `sub_key`, generated with `qualifyingData` set to the hashed challenge `hash(challenge, hash_alg(alg))`. Hashing the challenge ensures a fixed payload size across the hardware/enclave boundary.
-   * If `fmt` is `SECURE_ENCLAVE`, it is `base64url_enc(raw_stmt)` where `raw_stmt` is the concatenation of the hashed challenge and the digest of the subject key as carried in `sub_key`:
+   * If `fmt` is `TPM`, it is the [TPMS\_ATTEST](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-01.38.pdf#page=126) object certifying `sub_key`, generated with `qualifyingData` set to the tagged digest of the challenge, `tagged_hash(challenge)`. Hashing the challenge bounds the payload size across the hardware/enclave boundary. A TPM only accepts `qualifyingData` up to the size of a tagged digest for the largest hash algorithm it implements, so the hash algorithm has to be one that the TPM implements.
+   * If `fmt` is `SECURE_ENCLAVE`, it is `base64url_enc(raw_stmt)` where `raw_stmt` is the concatenation of two tagged digests, of the challenge and of the subject key as carried in `sub_key`:
 
 ```
 // pseudo-code
-c := hash(challenge, hash_alg(alg)) // hashed challenge
-d := hash(sub_key_bytes, hash_alg(alg)) // digest over the DER SubjectPublicKeyInfo
+c := tagged_hash(challenge) // tagged digest of the challenge
+d := tagged_hash(sub_key_bytes) // tagged digest of the DER SubjectPublicKeyInfo
 raw_stmt := concat(c, d)
 stmt := base64url_enc(raw_stmt)
 ```
@@ -394,7 +398,7 @@ Both values are established out-of-band relative to the binding statement:
 
 Repeating them on the binding statement would make them attacker-controlled inputs that every IdP would have to remember to pin against the stored record; a missing pin passes every test a conforming browser generates and fails only under attack. Omitting them makes the stored/pinned record the sole source, preventing format-confusion attacks across all three paths.
 
-> **Invariant:** The verification key ($IdP_\text{ak-pub}$), the algorithm `alg`, and the attestation format `fmt` MUST all come from stored state — either from the session state stored at AIK registration (**new AIK in an LKH** and **new browser-managed AIK**) or from the IdP's enterprise device registry (**pre-provisioned AIK in an LKH**). The binding statement never carries `alg` or `fmt`. Everywhere `hash_alg(alg)` appears in the binding path below, `alg` is the stored/pinned algorithm, never a value read from the statement.
+> **Invariant:** The verification key ($IdP_\text{ak-pub}$), the algorithm `alg`, and the attestation format `fmt` MUST all come from stored state — either from the session state stored at AIK registration (**new AIK in an LKH** and **new browser-managed AIK**) or from the IdP's enterprise device registry (**pre-provisioned AIK in an LKH**). The binding statement never carries `alg` or `fmt`. The hash algorithm identifiers in tagged digests are covered by the signature, and the IdP checks them against its own list of accepted algorithms.
 
 This asymmetry with the registration statement is deliberate. At registration the two values are covered by the signature and, in the **new AIK in an LKH** and **new browser-managed AIK** paths, the IdP has no prior state to compare them against (whereas in the **pre-provisioned AIK in an LKH** path they are verified against the pre-provisioned AIK record in the enterprise device registry); at binding time they would be unauthenticated and fully redundant. If key transport (`x5c` or `jwk`) is ever added to the binding statement, the reasoning no longer holds and both fields must move back in, inside the signed bytes.
 
@@ -425,13 +429,13 @@ For `SECURE_ENCLAVE`:
 ```
 
 *  **stmt**: The attestation statement payload encoded in Base64URL:
-   * If the stored `fmt` is `TPM`, it is the [TPMS\_ATTEST](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-01.38.pdf#page=126) structure certifying $RP_\text{sk}$, generated with `qualifyingData` set to `hash(challenge, hash_alg(alg))`.
-   * If the stored `fmt` is `SECURE_ENCLAVE`, it is `base64url_enc(raw_stmt)` where `raw_stmt` is the concatenation of the hashed challenge and the digest of the subject key as carried in `sub_key`:
+   * If the stored `fmt` is `TPM`, it is the [TPMS\_ATTEST](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-01.38.pdf#page=126) structure certifying $RP_\text{sk}$, generated with `qualifyingData` set to `tagged_hash(challenge)`.
+   * If the stored `fmt` is `SECURE_ENCLAVE`, it is `base64url_enc(raw_stmt)` where `raw_stmt` is the concatenation of two tagged digests, of the challenge and of the subject key as carried in `sub_key`:
 
 ```
 // pseudo-code
-c := hash(challenge, hash_alg(alg)) // hashed challenge
-d := hash(sub_key_bytes, hash_alg(alg)) // digest over the DER SubjectPublicKeyInfo
+c := tagged_hash(challenge) // tagged digest of the challenge
+d := tagged_hash(sub_key_bytes) // tagged digest of the DER SubjectPublicKeyInfo
 raw_stmt := concat(c, d)
 stmt := base64url_enc(raw_stmt)
 ```
@@ -507,7 +511,7 @@ RP sessions (as well as IdP sessions registered via DBSC) are standard DBSC sess
 ### Key access control and lifecycle
 
 When the Identity Provider instructs the User Agent to generate a new signing key via the `Secure-Session-GenerateKey` header, the User Agent stores the key material (or an opaque key handle / `KeyId` and $RP_\text{sk-pub}$ for LKH-managed keys) and associates it with the following metadata:
-*  **Key Digest:** The [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) JWK Thumbprint of $RP_\text{sk-pub}$, computed with `hash_alg(alg)` of the AIK that attested the key, as in [binding statement validation](#binding-statement-validation) (computed by the browser for browser-managed keys, or computed and returned by the LKH for LKH-managed keys, and treated by the browser as an opaque string when matching `provider_key`).
+*  **Key Digest:** The [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) JWK Thumbprint of $RP_\text{sk-pub}$, computed with SHA-256, as in [binding statement validation](#binding-statement-validation) (computed by the browser for browser-managed keys, or computed and returned by the LKH for LKH-managed keys, and treated by the browser as an opaque string when matching `provider_key`).
 *  **Target Origin:** The [origin](https://developer.mozilla.org/en-US/docs/Glossary/Origin) specified in the `target_origin` parameter, which is the RP origin.
 *  **Key Provider:** Whether the key is browser- or LKH-managed. In case of the latter, which LKH owns this key, as a device can have multiple ones.
 
@@ -537,7 +541,7 @@ Besides the [standard DBSC implementation](https://developer.chrome.com/docs/web
 
 #### SAML Assertion and OIDC Tokens
 
-The Identity Provider shares the trusted public key's digest (for TPM-bound sessions) or the certificate fingerprint (for mTLS-bound sessions) and the algorithm utilized (SHA-256|384|512) with the Relying Party via either SAML Assertion or OIDC Tokens, depending on which SSO protocol the RP is using.
+The Identity Provider shares the trusted public key's digest (for TPM-bound sessions) or the certificate fingerprint (for mTLS-bound sessions) and the algorithm utilized with the Relying Party via either SAML Assertion or OIDC Tokens, depending on which SSO protocol the RP is using. The key digest is always computed with SHA-256, so its algorithm field is always `SHA-256`. The field is kept so that other algorithms can be added later. The certificate fingerprint uses SHA-256, SHA-384 or SHA-512.
 
 While DBSC primarily focuses on TPM-bound keys, it also supports certificate-based binding (e.g., via mTLS) to accommodate platforms or scenarios where hardware-backed keys might not be available or as an additional layer of security. In such cases, the IdP can share the client certificate's fingerprint instead of, or in addition to, the public key digest.
 
@@ -608,7 +612,7 @@ Corresponding custom claims are present in the OIDC Token, as follows:
 	"iss": "http://idp.com",
 	...
 	"dbsc_trusted_key_digest": "nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0",
-	"dbsc_trusted_key_digest_alg": "SHA-256|384|512",
+	"dbsc_trusted_key_digest_alg": "SHA-256",
 	"dbsc_trusted_cert_fingerprint": "f3e9619a9d701a52701469e4f83d32847b2374e2593f66d48b788647097c234b",
 	"dbsc_trusted_cert_fingerprint_alg": "SHA-256|384|512"
 }
@@ -627,7 +631,7 @@ In the RP's DBSC session registration, the parameter `provider_key` must be sent
 When the User Agent responds with the DBSC registration proof (in the `Secure-Session-Response` header as a JWS):
 
 1. The RP extracts the public key (`jwk`) from the JWS header.
-2. The RP computes the RFC 7638 JWK Thumbprint of the extracted `jwk` using the algorithm specified by the IdP (`dbsc_trusted_key_digest_alg` in OIDC or `digest_alg` in SAML).
+2. The RP verifies that the algorithm specified by the IdP (`dbsc_trusted_key_digest_alg` in OIDC or `digest_alg` in SAML) is `SHA-256`, and computes the RFC 7638 JWK Thumbprint of the extracted `jwk` with SHA-256.
 3. The RP verifies that this computed JWK Thumbprint matches the trusted key digest received in the IdP's assertion or token (`dbsc_trusted_key_digest` in OIDC, or the `digest` attribute of `<dbsc:TrustedKey>` in SAML).
 4. The RP verifies the JWS signature over the registration challenge to prove possession of the private key.
 
@@ -663,20 +667,20 @@ To validate the registration statement, the IdP must do the following:
 1. Verify the attestation statement according to `fmt`:
 	* **`SECURE_ENCLAVE`**:
 		1. Decode `stmt` from Base64URL to obtain `raw_stmt`.
-		1. Verify that the first half of `raw_stmt` matches `hash(challenge, hash_alg(alg))`.
-		1. Decode `sub_key` from Base64URL to obtain the DER `SubjectPublicKeyInfo` of the certified key, and verify that the second half of `raw_stmt` matches `hash(sub_key_bytes, hash_alg(alg))`.
+		1. Decode `raw_stmt` as two tagged digests with no bytes after them, and verify that the first one matches `challenge`.
+		1. Decode `sub_key` from Base64URL to obtain the DER `SubjectPublicKeyInfo` of the certified key, and verify that the second tagged digest in `raw_stmt` matches `sub_key_bytes`.
 		1. Verify that $IdP_\text{sk-pub}$ matches the public key parsed from `sub_key`.
 		1. Decode `sig` from Base64URL and verify that the decoded signature is exactly 64 bytes in length (raw IEEE P1363 format $r \parallel s$, with 32 bytes for $r$ and 32 bytes for $s$).
 		1. Verify the signature over `raw_stmt` using $IdP_\text{ak-pub}$ (converting the 64-byte raw IEEE P1363 $r \parallel s$ signature to ASN.1 DER format if required by the server's cryptographic library).
 	* **`TPM`**:
 		1. Decode `stmt` as `TPMS_ATTEST` and `sig` as `TPMT_SIGNATURE`.
-		1. Verify that `stmt.extraData` matches `hash(challenge, hash_alg(alg))`.
-		1. Decode `sub_key` as `TPMT_PUBLIC` and verify that `stmt.certifyInfo.name` matches `nameAlg || hash(sub_key)`.
+		1. Verify that `stmt.extraData` is a tagged digest that matches `challenge`.
+		1. Decode `sub_key` as `TPMT_PUBLIC` and verify that `stmt.certifyInfo.name` is a tagged digest that matches `sub_key`. Its algorithm is the key's `nameAlg`.
 		1. Verify that $IdP_\text{sk-pub}$ matches the public key parameters extracted from `sub_key`.
 		1. Verify `sig` over `stmt` using $IdP_\text{ak-pub}$ per TPM 2.0 specs.
 	* **Other formats**:
 		1. If the IdP does not support `fmt`, it **MUST** reject the registration statement.
-		1. Otherwise, the IdP verifies `stmt`, `sig`, and `sub_key` according to that format's specification, ensuring that `sig` is valid under $IdP_\text{ak-pub}$, that the signed bytes in `stmt` commit to both `hash(challenge, hash_alg(alg))` and `sub_key`, and that $IdP_\text{sk-pub}$ matches the public key parameters extracted from `sub_key`.
+		1. Otherwise, the IdP verifies `stmt`, `sig`, and `sub_key` according to that format's specification, ensuring that `sig` is valid under $IdP_\text{ak-pub}$, that the signed bytes in `stmt` commit to both `challenge` and `sub_key`, and that $IdP_\text{sk-pub}$ matches the public key parameters extracted from `sub_key`.
 1. If present, verify any contextual attributes in `extra_claims` against IdP security policy. Because `extra_claims` is not covered by `sig`, the IdP **MUST NOT** trust its values for security policy decisions unless they are cryptographically authenticated (e.g., covered by the format's signed bytes or an LKH signature that also covers `challenge` and `sub_key` or their digests).
 
 #### Public and attestation keys storage
@@ -724,28 +728,28 @@ The binding statement validation is done as follows:
 1. Verify the attestation statement based on the **stored** `fmt`:
 	* **`SECURE_ENCLAVE`**:
 		1. Decode `stmt` from Base64URL to obtain `raw_stmt`.
-		1. Verify that the first half of `raw_stmt` matches `hash(challenge, hash_alg(alg))`.
+		1. Decode `raw_stmt` as two tagged digests with no bytes after them, and verify that the first one matches `challenge`.
 		1. Decode `sig` from Base64URL and verify that the decoded signature is exactly 64 bytes in length (raw IEEE P1363 format $r \parallel s$, fixed 64 bytes for P-256 / ES256).
 		1. Verify the signature over `raw_stmt` using the loaded $IdP_\text{ak-pub}$ (converting the IEEE P1363 signature to ASN.1 DER format if required by the cryptographic verification library).
-		1. Decode `sub_key` from Base64URL to obtain the DER `SubjectPublicKeyInfo` of $RP_\text{sk-pub}$, and verify that the second half of `raw_stmt` matches `hash(sub_key_bytes, hash_alg(alg))`. This is what ties the signed statement to the key the IdP is about to vouch for.
-		1. Parse the public key from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest using `hash_alg(alg)`, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Decode `sub_key` from Base64URL to obtain the DER `SubjectPublicKeyInfo` of $RP_\text{sk-pub}$, and verify that the second tagged digest in `raw_stmt` matches `sub_key_bytes`. This is what ties the signed statement to the key the IdP is about to vouch for.
+		1. Parse the public key from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its SHA-256 digest, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 
 		> **Note:** the digest inside `raw_stmt` is *not* a JWK Thumbprint and MUST NOT be forwarded as one. It is taken over the DER `SubjectPublicKeyInfo`, whereas the RFC 7638 thumbprint is taken over the canonical JWK; the two produce different byte strings for the same key. The RP recomputes the thumbprint from the JWK it registers with DBSC, so an IdP that re-encodes the `raw_stmt` digest emits a value the RP can never match.
 	* **`TPM`**:
 		1. Decode `stmt` as `TPMS_ATTEST` and `sig` as `TPMT_SIGNATURE`.
-		1. Verify that `stmt.extraData` matches `hash(challenge, hash_alg(alg))`.
-		1. Decode `sub_key` as `TPMT_PUBLIC` and verify that `stmt.certifyInfo.name` matches `nameAlg || hash(sub_key)`.
+		1. Verify that `stmt.extraData` is a tagged digest that matches `challenge`.
+		1. Decode `sub_key` as `TPMT_PUBLIC` and verify that `stmt.certifyInfo.name` is a tagged digest that matches `sub_key`. Its algorithm is the key's `nameAlg`.
 		1. Verify `sig` over `stmt` using the loaded $IdP_\text{ak-pub}$ per TPM 2.0 specs.
-		1. Extract the public key parameters from `sub_key` (`TPMT_PUBLIC`), construct its canonical JWK representation per RFC 7638, compute its digest using `hash_alg(alg)`, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Extract the public key parameters from `sub_key` (`TPMT_PUBLIC`), construct its canonical JWK representation per RFC 7638, compute its SHA-256 digest, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 	* **Other formats**:
 		1. If the IdP does not support the stored `fmt`, it **MUST** reject the binding statement.
-		1. Otherwise, the IdP verifies `stmt`, `sig`, and `sub_key` according to that format's specification, ensuring that `sig` is valid under the loaded $IdP_\text{ak-pub}$ and that the signed bytes in `stmt` commit to both `hash(challenge, hash_alg(alg))` and `sub_key`.
-		1. Extract the public key parameters from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest using `hash_alg(alg)`, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Otherwise, the IdP verifies `stmt`, `sig`, and `sub_key` according to that format's specification, ensuring that `sig` is valid under the loaded $IdP_\text{ak-pub}$ and that the signed bytes in `stmt` commit to both `challenge` and `sub_key`.
+		1. Extract the public key parameters from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its SHA-256 digest, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 1. If present, verify any contextual attributes in `extra_claims` against IdP security policy (e.g., verifying expected helper identifiers or clean-room binding semantics). Because `extra_claims` is not covered by `sig`, the IdP **MUST NOT** trust its values for security policy decisions unless they are cryptographically authenticated (e.g., covered by the format's signed bytes or an LKH signature that also covers `challenge` and `sub_key` or their digests).
 
 #### SAML Assertions and OIDC tokens
 
-The SAML assertion or OIDC token returned to the User Agent after a successful login must contain both the trusted key digest (or certificate fingerprint) and the algorithm used (SHA-256, 384, or 512) in the fields indicated in this section.
+The SAML assertion or OIDC token returned to the User Agent after a successful login must contain both the trusted key digest (or certificate fingerprint) and the algorithm used (`SHA-256` for the key digest; SHA-256, 384, or 512 for the certificate fingerprint) in the fields indicated in this section.
 
 ### User agent
 
@@ -764,8 +768,8 @@ In the **new browser-managed AIK** path, the registration statement is built as 
 1. Browser computes a new attestation key ($IdP_\text{ak-pub}, IdP_\text{ak-priv}$) for the IdP.
 	* The attestation key should be keyed by the (IdP’s domain, session ID) pair, where the IdP's domain is the registrable domain as stated in the [DBSC session store specification](https://w3c.github.io/webappsec-dbsc/#framework-session-store).
 1. Browser computes the attestation claim (`stmt`):
-	* For `TPM`: Browser encodes $IdP_\text{sk-pub}$ as `TPMT_PUBLIC`, computes `qualifyingData = hash(challenge, hash_alg(alg))`, and invokes `TPM2_Certify` to produce `TPMS_ATTEST`.
-	* For `SECURE_ENCLAVE`: Browser encodes $IdP_\text{sk-pub}$ as a DER `SubjectPublicKeyInfo`, computes `raw_stmt = concat(hash(challenge, hash_alg(alg)), hash(sub_key_bytes, hash_alg(alg)))` and Base64URL-encodes it into `stmt`.
+	* For `TPM`: Browser encodes $IdP_\text{sk-pub}$ as `TPMT_PUBLIC`, computes `qualifyingData = tagged_hash(challenge)`, and invokes `TPM2_Certify` to produce `TPMS_ATTEST`.
+	* For `SECURE_ENCLAVE`: Browser encodes $IdP_\text{sk-pub}$ as a DER `SubjectPublicKeyInfo`, computes `raw_stmt = concat(tagged_hash(challenge), tagged_hash(sub_key_bytes))` and Base64URL-encodes it into `stmt`.
 1. Browser computes the attestation signature (`sig`) using $IdP_\text{ak-priv}$. If `fmt` is `SECURE_ENCLAVE`, the signature MUST be formatted as a raw IEEE P1363 ECDSA signature ($r \parallel s$, fixed 64 bytes for P-256 / ES256 per RFC 7518 Section 3.4), converting from ASN.1 DER if generated via Apple's `SecKeyCreateSignature`.
 1. Browser includes the certified public key as `sub_key`, Base64URL-encoded: `TPMT_PUBLIC` for `TPM`, DER `SubjectPublicKeyInfo` for `SECURE_ENCLAVE`.
 
@@ -826,8 +830,8 @@ This is done as follows:
 			* **New browser-managed AIK:** If the IdP session was registered with a browser-managed AIK and the browser still holds that AIK:
 				1. Browser generates the per-RP key pair ($RP_\text{sk-pub}, RP_\text{sk-priv}$).
 				1. Browser computes the attestation statement (`stmt`):
-					* For `TPM`: Browser encodes $RP_\text{sk-pub}$ as `TPMT_PUBLIC`, computes `qualifyingData = hash(challenge, hash_alg(alg))`, and invokes `TPM2_Certify` to produce `TPMS_ATTEST`.
-					* For `SECURE_ENCLAVE`: Browser encodes $RP_\text{sk-pub}$ as a DER `SubjectPublicKeyInfo`, computes `raw_stmt = concat(hash(challenge, hash_alg(alg)), hash(sub_key_bytes, hash_alg(alg)))` and Base64URL-encodes it into `stmt`.
+					* For `TPM`: Browser encodes $RP_\text{sk-pub}$ as `TPMT_PUBLIC`, computes `qualifyingData = tagged_hash(challenge)`, and invokes `TPM2_Certify` to produce `TPMS_ATTEST`.
+					* For `SECURE_ENCLAVE`: Browser encodes $RP_\text{sk-pub}$ as a DER `SubjectPublicKeyInfo`, computes `raw_stmt = concat(tagged_hash(challenge), tagged_hash(sub_key_bytes))` and Base64URL-encodes it into `stmt`.
 				1. Browser computes the attestation signature (`sig`) using $IdP_\text{ak-priv}$. If `fmt` is `SECURE_ENCLAVE`, the signature MUST be formatted as a raw IEEE P1363 ECDSA signature ($r \parallel s$, fixed 64 bytes for P-256 / ES256 per RFC 7518 Section 3.4), converting from ASN.1 DER if generated via Apple's `SecKeyCreateSignature`.
 				1. Browser includes the certified public key as `sub_key`, Base64URL-encoded: `TPMT_PUBLIC` for `TPM`, DER `SubjectPublicKeyInfo` for `SECURE_ENCLAVE`.
 			* Otherwise, the browser ignores the `Secure-Session-GenerateKey` header and does not reply to the Identity Provider.
