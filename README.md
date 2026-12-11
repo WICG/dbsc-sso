@@ -322,7 +322,7 @@ The JWS is signed with $IdP_\text{ak-priv}$, so the `alg` parameter in its heade
 
 Digests inside an attestation statement name their hash algorithm. A *tagged digest* is a [TPMT\_HA](https://trustedcomputinggroup.org/wp-content/uploads/Trusted-Platform-Module-2.0-Library-Part-2-Structures_Version-185_pub.pdf) structure: the 2-byte big-endian TPM hash algorithm identifier (`0x000B` for SHA-256, `0x000C` for SHA-384, `0x000D` for SHA-512), followed by the digest. This is how a TPM already encodes the name of the certified key in `certifyInfo.name`. Below, `tagged_hash(x)` is the tagged digest of `x`, and the party that produces the statement chooses the hash algorithm. A tagged digest *matches* an input if the IdP accepts the identified algorithm, the digest has that algorithm's length, and the digest equals the hash of the input under that algorithm. The IdP MUST NOT accept SHA-1.
 
-The key digest that the IdP shares with the RP names its hash algorithm too. A *key digest* is the hash algorithm name, a colon, and the RFC 7638 JWK Thumbprint of the key under that algorithm in unpadded Base64URL, for example `sha-256:NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs`. The name is a "Hash Name String" from the IANA [Named Information Hash Algorithm Registry](https://www.iana.org/assignments/named-information), as in [RFC 9278](https://www.rfc-editor.org/rfc/rfc9278) JWK Thumbprint URIs. The IdP chooses the algorithm, and the RP sends the key digest unchanged as `provider_key`. The User Agent reads the algorithm name from `provider_key` and computes the key digest of its keys with that algorithm, so it doesn't have to know the IdP's choice in advance. The User Agent and the RP MUST support `sha-256`, `sha-384` and `sha-512`. They MUST reject a key digest whose algorithm they don't support or whose algorithm has an output shorter than 256 bits.
+The key digest that the IdP shares with the RP is an RFC 7638 JWK Thumbprint in unpadded Base64URL. The IdP chooses the hash algorithm and names it in a field next to the digest (`digest_alg` in SAML, `dbsc_trusted_key_digest_alg` in OIDC). In `provider_key`, the RP puts the algorithm in front of the digest, like the digests inside attestation statements: the hash algorithm name, a colon, and the digest, for example `sha-256:NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs`. The name is a "Hash Name String" from the IANA [Named Information Hash Algorithm Registry](https://www.iana.org/assignments/named-information), as in [RFC 9278](https://www.rfc-editor.org/rfc/rfc9278) JWK Thumbprint URIs. For the algorithms that the SAML and OIDC fields can name, it is the field's value in lower case (`SHA-256` becomes `sha-256`). The User Agent reads the algorithm name from `provider_key` and computes the JWK Thumbprint of its keys with that algorithm, so it doesn't have to know the IdP's choice in advance. The User Agent and the RP MUST support `sha-256`, `sha-384` and `sha-512`. They MUST reject an algorithm that they don't support or whose output is shorter than 256 bits.
 
 The attestation statement format is defined as follows depending on `fmt`. IdP session registration and RP session binding use the same attestation construction; they differ in the subject key being certified ($IdP_\text{sk-pub}$ vs. $RP_\text{sk-pub}$), in the corresponding server challenge, and in which fields are carried on the wire — the registration statement below declares `fmt` and takes `alg` from the header of the enclosing JWS, while the [binding statement](#relying-partys-session-initialization) carries neither because by then the IdP holds both as stored session state:
 
@@ -500,7 +500,7 @@ Note: The [DBSC specification](https://w3c.github.io/webappsec-dbsc/) uses `prov
 The value for this parameter is the key digest sent by the IdP. The browser will send the public key material only if all the following criteria match:
 
 * The RP's origin, as defined in [Key access control](#key-access-control), matches the origin indicated by the Identity Provider in the `target_origin` parameter of the `Secure-Session-GenerateKey` header.
-* The `provider_key` parameter equals the key digest of the underlying key, computed with the hash algorithm that `provider_key` names.
+* The digest in `provider_key` equals the JWK Thumbprint of the underlying key, computed with the hash algorithm that `provider_key` names.
 
 Once the existing key is sent to the RP, the session registration flow happens in the same way as the standard DBSC.
 
@@ -511,7 +511,7 @@ RP sessions (as well as IdP sessions registered via DBSC) are standard DBSC sess
 ### Key access control and lifecycle
 
 When the Identity Provider instructs the User Agent to generate a new signing key via the `Secure-Session-GenerateKey` header, the User Agent stores the key material (or an opaque key handle / `KeyId` and $RP_\text{sk-pub}$ for LKH-managed keys) and associates it with the following metadata:
-*  **Public Key:** $RP_\text{sk-pub}$. The User Agent doesn't store a key digest. When an RP sends `provider_key`, the User Agent computes the key digest of each key for that **Target Origin** with the hash algorithm that `provider_key` names, for browser-managed and LKH-managed keys alike.
+*  **Public Key:** $RP_\text{sk-pub}$. The User Agent doesn't store a key digest. When an RP sends `provider_key`, the User Agent computes the JWK Thumbprint of each key for that **Target Origin** with the hash algorithm that `provider_key` names, for browser-managed and LKH-managed keys alike.
 *  **Target Origin:** The [origin](https://developer.mozilla.org/en-US/docs/Glossary/Origin) specified in the `target_origin` parameter, which is the RP origin.
 *  **Key Provider:** Whether the key is browser- or LKH-managed. In case of the latter, which LKH owns this key, as a device can have multiple ones.
 
@@ -541,20 +541,21 @@ Besides the [standard DBSC implementation](https://developer.chrome.com/docs/web
 
 #### SAML Assertion and OIDC Tokens
 
-The Identity Provider shares the trusted public key's digest (for TPM-bound sessions) or the certificate fingerprint (for mTLS-bound sessions) with the Relying Party via either SAML Assertion or OIDC Tokens, depending on which SSO protocol the RP is using. The key digest names its hash algorithm itself, so it has no separate algorithm field. The certificate fingerprint uses SHA-256, SHA-384 or SHA-512, named in its algorithm field.
+The Identity Provider shares the trusted public key's digest (for TPM-bound sessions) or the certificate fingerprint (for mTLS-bound sessions) and the algorithm utilized (SHA-256|384|512) with the Relying Party via either SAML Assertion or OIDC Tokens, depending on which SSO protocol the RP is using.
 
 While DBSC primarily focuses on TPM-bound keys, it also supports certificate-based binding (e.g., via mTLS) to accommodate platforms or scenarios where hardware-backed keys might not be available or as an additional layer of security. In such cases, the IdP can share the client certificate's fingerprint instead of, or in addition to, the public key digest.
 
 Note: Sharing certificate fingerprints can pose privacy concerns as they may serve as a persistent identifier across different Relying Parties. While this is generally acceptable in enterprise scenarios where device tracking and security auditing are required, it should be carefully considered for consumer use cases.
 
-In case of SAML, the trusted key's digest (or the certificate fingerprint and its algorithm) are returned in a `saml:Advice` tag using either `<dbsc:TrustedKey>` or `<dbsc:TrustedCertificate>`, as in the following example:
+In case of SAML, the trusted key's digest and `digest_alg` (or the certificate fingerprint and its algorithm) are returned in a `saml:Advice` tag using either `<dbsc:TrustedKey>` or `<dbsc:TrustedCertificate>`, as in the following example:
 
 ```xml
 <samlp:Response>
 	<saml:Assertion>
 		<saml:Advice>
 			<dbsc:TrustedKey xmlns:dbsc="https://www.w3.org/NS/DBSC"
-				digest="sha-256:nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0"/>
+				digest="nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0"
+				digest_alg="SHA-256"/>
 			<dbsc:TrustedCertificate xmlns:dbsc="https://www.w3.org/NS/DBSC"
 				fingerprint="f3e9619a9d701a52701469e4f83d32847b2374e2593f66d48b788647097c234b"
 				fingerprint_alg="SHA-256"/>
@@ -586,6 +587,9 @@ The XML Schema Definition for these elements is defined as follows:
 			<xs:attribute name="digest" type="dbsc:DigestType" use="required">
 			<!-- documentation omitted for brevity -->
 			</xs:attribute>
+			<xs:attribute name="digest_alg" type="dbsc:DigestAlgorithmType" use="required">
+			<!-- documentation omitted for brevity -->
+			</xs:attribute>
 		</xs:complexType>
 	</xs:element>
 	<xs:element name="TrustedCertificate">
@@ -607,13 +611,14 @@ Corresponding custom claims are present in the OIDC Token, as follows:
 {
 	"iss": "http://idp.com",
 	...
-	"dbsc_trusted_key_digest": "sha-256:nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0",
+	"dbsc_trusted_key_digest": "nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0",
+	"dbsc_trusted_key_digest_alg": "SHA-256|384|512",
 	"dbsc_trusted_cert_fingerprint": "f3e9619a9d701a52701469e4f83d32847b2374e2593f66d48b788647097c234b",
 	"dbsc_trusted_cert_fingerprint_alg": "SHA-256|384|512"
 }
 ```
 
-In OIDC implementations, the Discovery Document may be updated to indicate that `dbsc_trusted_key_digest` (as well as `dbsc_trusted_cert_fingerprint` and `dbsc_trusted_cert_fingerprint_alg` for certificate-bound sessions) are supported claims.
+In OIDC implementations, the Discovery Document may be updated to indicate that `dbsc_trusted_key_digest` and `dbsc_trusted_key_digest_alg` (as well as `dbsc_trusted_cert_fingerprint` and `dbsc_trusted_cert_fingerprint_alg` for certificate-bound sessions) are supported claims.
 
 #### Key storage
 
@@ -621,13 +626,13 @@ As the DBSC session registration is done asynchronously, the RP needs to keep tr
 
 #### DBSC session registration
 
-In the RP's DBSC session registration, the parameter `provider_key` must be sent in the `Secure-Session-Registration` header, which tells the browser what key the RP expects. To avoid any *guessing* capabilities for malicious RPs, the User Agent only sends the key if it was assigned to the RP's origin during its creation (see [Key access control](#key-access-control)).
+In the RP's DBSC session registration, the parameter `provider_key` must be sent in the `Secure-Session-Registration` header, which tells the browser what key the RP expects. Its value is the hash algorithm name in lower case, a colon and the trusted key digest, for example `sha-256:nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0` for the SAML example above. To avoid any *guessing* capabilities for malicious RPs, the User Agent only sends the key if it was assigned to the RP's origin during its creation (see [Key access control](#key-access-control)).
 
 When the User Agent responds with the DBSC registration proof (in the `Secure-Session-Response` header as a JWS):
 
 1. The RP extracts the public key (`jwk`) from the JWS header.
-2. The RP verifies that it accepts the hash algorithm that the trusted key digest names, and computes the key digest of the extracted `jwk` with that algorithm.
-3. The RP verifies that this computed key digest matches the trusted key digest received in the IdP's assertion or token (`dbsc_trusted_key_digest` in OIDC, or the `digest` attribute of `<dbsc:TrustedKey>` in SAML).
+2. The RP verifies that it accepts the algorithm specified by the IdP (`dbsc_trusted_key_digest_alg` in OIDC or `digest_alg` in SAML), and computes the RFC 7638 JWK Thumbprint of the extracted `jwk` with that algorithm.
+3. The RP verifies that this computed JWK Thumbprint matches the trusted key digest received in the IdP's assertion or token (`dbsc_trusted_key_digest` in OIDC, or the `digest` attribute of `<dbsc:TrustedKey>` in SAML).
 4. The RP verifies the JWS signature over the registration challenge to prove possession of the private key.
 
 If both the JWK thumbprint verification and the signature verification succeed (or if certificate fingerprint verification succeeds for certificate-bound sessions), the RP establishes the bound session with the User Agent.
@@ -727,7 +732,7 @@ The binding statement validation is done as follows:
 		1. Decode `sig` from Base64URL and verify that the decoded signature is exactly 64 bytes in length (raw IEEE P1363 format $r \parallel s$, fixed 64 bytes for P-256 / ES256).
 		1. Verify the signature over `raw_stmt` using the loaded $IdP_\text{ak-pub}$ (converting the IEEE P1363 signature to ASN.1 DER format if required by the cryptographic verification library).
 		1. Decode `sub_key` from Base64URL to obtain the DER `SubjectPublicKeyInfo` of $RP_\text{sk-pub}$, and verify that the second tagged digest in `raw_stmt` matches `sub_key_bytes`. This is what ties the signed statement to the key the IdP is about to vouch for.
-		1. Parse the public key from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint, and prefix it with the hash algorithm name to produce the key digest to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Parse the public key from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 
 		> **Note:** the digest inside `raw_stmt` is *not* a JWK Thumbprint and MUST NOT be forwarded as one. It is taken over the DER `SubjectPublicKeyInfo`, whereas the RFC 7638 thumbprint is taken over the canonical JWK; the two produce different byte strings for the same key. The RP recomputes the thumbprint from the JWK it registers with DBSC, so an IdP that re-encodes the `raw_stmt` digest emits a value the RP can never match.
 	* **`TPM`**:
@@ -735,16 +740,16 @@ The binding statement validation is done as follows:
 		1. Verify that `stmt.extraData` is a tagged digest that matches `challenge`.
 		1. Decode `sub_key` as `TPMT_PUBLIC` and verify that `stmt.certifyInfo.name` is a tagged digest that matches `sub_key`. Its algorithm is the key's `nameAlg`.
 		1. Verify `sig` over `stmt` using the loaded $IdP_\text{ak-pub}$ per TPM 2.0 specs.
-		1. Extract the public key parameters from `sub_key` (`TPMT_PUBLIC`), construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint, and prefix it with the hash algorithm name to produce the key digest to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Extract the public key parameters from `sub_key` (`TPMT_PUBLIC`), construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 	* **Other formats**:
 		1. If the IdP does not support the stored `fmt`, it **MUST** reject the binding statement.
 		1. Otherwise, the IdP verifies `stmt`, `sig`, and `sub_key` according to that format's specification, ensuring that `sig` is valid under the loaded $IdP_\text{ak-pub}$ and that the signed bytes in `stmt` commit to both `challenge` and `sub_key`.
-		1. Extract the public key parameters from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint, and prefix it with the hash algorithm name to produce the key digest to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Extract the public key parameters from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 1. If present, verify any contextual attributes in `extra_claims` against IdP security policy (e.g., verifying expected helper identifiers or clean-room binding semantics). Because `extra_claims` is not covered by `sig`, the IdP **MUST NOT** trust its values for security policy decisions unless they are cryptographically authenticated (e.g., covered by the format's signed bytes or an LKH signature that also covers `challenge` and `sub_key` or their digests).
 
 #### SAML Assertions and OIDC tokens
 
-The SAML assertion or OIDC token returned to the User Agent after a successful login must contain the trusted key digest, or the certificate fingerprint and the algorithm used for it (SHA-256, 384, or 512), in the fields indicated in this section.
+The SAML assertion or OIDC token returned to the User Agent after a successful login must contain both the trusted key digest (or certificate fingerprint) and the algorithm used (SHA-256, 384, or 512) in the fields indicated in this section.
 
 ### User agent
 
