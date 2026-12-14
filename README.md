@@ -291,18 +291,17 @@ Each step in the diagram is detailed below:
 
 * In the **new browser-managed AIK** path, the browser creates both the signing key and the new browser-managed AIK in the TEE:
 	1. A new signing key pair $(IdP_\text{sk-pub}, IdP_\text{sk-priv})$ is created. $IdP_\text{sk-pub}$ is used to register the IdP DBSC session.
-	1. The challenge sent by the server is signed with $IdP_\text{sk-priv}$.
 	1. A new browser-managed AIK $(IdP_\text{ak-pub}, IdP_\text{ak-priv})$ is created and used to create an attestation claim for $IdP_\text{sk}$.
+	1. The challenge sent by the server and the attestation claim are signed with $IdP_\text{sk-priv}$.
 
-**Registration statement:** Across all three paths (whenever an IdP DBSC session is registered), a new variant of the [DBSC proof](https://w3c.github.io/webappsec-dbsc/#format-jwt) takes place to accommodate both subject and attestation keys and cryptographically tie $IdP_\text{sk-pub}$ to $IdP_\text{ak-pub}$. It uses [nested JWT](https://www.rfc-editor.org/rfc/rfc7519#appendix-A.2) so the subject key is the payload of the encompassing attestation key, expressed in the [JWS](https://www.rfc-editor.org/rfc/rfc7515) format:
+**Registration statement:** Across all three paths (whenever an IdP DBSC session is registered), the registration statement is a [DBSC proof](https://w3c.github.io/webappsec-dbsc/#format-jwt) with `typ` set to `dbsc+aik` and two more claims: `aud`, and `att`, which holds the attestation statement and the attestation key. Like any DBSC proof, it is signed with $IdP_\text{sk-priv}$ and carries $IdP_\text{sk-pub}$ in its header. The attestation statement inside it cryptographically ties $IdP_\text{sk-pub}$ to $IdP_\text{ak-pub}$:
 
 ```json5
 // Header
 {
-	"alg": "ES256",
+	"alg": "ES256", // Signature algorithm of the session key.
 	"typ": "dbsc+aik",
-	"cty": "jwt", // Indicates nested JWT
-	"jwk": { // Holds the attestation public key material.
+	"jwk": { // Holds the session public key material, as in a DBSC proof.
 		"kty": "EC",
 		"crv": "P-256",
 		"x": "...",
@@ -312,15 +311,15 @@ Each step in the diagram is detailed below:
 
 // Payload
 {
+	"jti": "The challenge, as in a DBSC proof",
 	"aud": "https://idp.com/reg",
-	"jti": "The DBSC proof as specified at https://w3c.github.io/webappsec-dbsc/#format-jwt, a JWT in compact serialization",
-	"att": { ... } // Attestation statement, a JSON object defined below.
+	"att": { ... } // Attestation statement and attestation key, a JSON object defined below.
 }
 ```
 
-The JWS is signed with $IdP_\text{ak-priv}$, so the `alg` parameter in its header is the **signature** algorithm of the attestation signing key ($IdP_\text{ak}$), e.g., `ES256` or `RS256` — not a digest algorithm. The hash algorithm used for hashing the challenge and computing the subject key digest is written `hash_alg(alg)` and is derived from it (e.g. SHA-256 for `ES256`/`RS256`, SHA-384 for `ES384`). The IdP MUST store `alg` with the attestation key; neither the attestation statement nor the binding statement repeats it.
+`aud` is the URL of the registration endpoint that the statement is sent to, without its query and fragment. The statement is signed with $IdP_\text{sk-priv}$, so the `alg` parameter in its header is the signature algorithm of the session key. The attestation key ($IdP_\text{ak}$) signs only the attestation statement. `att_key` carries its public key and its **signature** algorithm, e.g., `ES256` or `RS256` — not a digest algorithm. Below, `alg` means that algorithm. The hash algorithm used for hashing the challenge and computing the subject key digest is written `hash_alg(alg)` and is derived from it (e.g. SHA-256 for `ES256`/`RS256`, SHA-384 for `ES384`). The IdP MUST store `alg` with the attestation key; the binding statement doesn't repeat it.
 
-The attestation statement format is defined as follows depending on `fmt`. IdP session registration and RP session binding use the same attestation construction; they differ in the subject key being certified ($IdP_\text{sk-pub}$ vs. $RP_\text{sk-pub}$), in the corresponding server challenge, and in which fields are carried on the wire — the registration statement below declares `fmt` and takes `alg` from the header of the enclosing JWS, while the [binding statement](#relying-partys-session-initialization) carries neither because by then the IdP holds both as stored session state:
+The attestation statement format is defined as follows depending on `fmt`. IdP session registration and RP session binding use the same attestation construction; they differ in the subject key being certified ($IdP_\text{sk-pub}$ vs. $RP_\text{sk-pub}$), in the corresponding server challenge, and in which fields are carried on the wire — the registration statement below declares `fmt` and carries the attestation key and its `alg` in `att_key`, while the [binding statement](#relying-partys-session-initialization) carries neither because by then the IdP holds both as stored session state:
 
 For `TPM`:
 
@@ -329,6 +328,7 @@ For `TPM`:
   "fmt": "TPM",
   "stmt": "Base64URL encoded TPMS_ATTEST structure",
   "sig": "Base64URL encoded TPMT_SIGNATURE structure",
+  "att_key": { ... }, // JWK of the attestation key, with its `alg` member
   "sub_key": "Base64URL encoded TPMT_PUBLIC structure",
   // optional: container for enterprise/LKH-specific metadata (e.g. helper_id, binding_type). Not covered by `sig`.
   "extra_claims": { ... }
@@ -342,6 +342,7 @@ For `SECURE_ENCLAVE`:
 	"fmt": "SECURE_ENCLAVE",
 	"stmt": "Base64URL encoded raw_stmt",
 	"sig": "Base64URL encoded signature of raw_stmt",
+	"att_key": { ... }, // JWK of the attestation key, with its `alg` member
 	"sub_key": "Base64URL encoded SubjectPublicKeyInfo structure",
 	// optional: container for enterprise/LKH-specific metadata (e.g. helper_id, binding_type). Not covered by `sig`.
 	"extra_claims": { ... }
@@ -364,6 +365,7 @@ stmt := base64url_enc(raw_stmt)
 *  **sig**: The attestation statement signature encoded in Base64URL. If `fmt` is set to `TPM`, the format of the signature is the [TPMT\_SIGNATURE](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-01.38.pdf#page=144) object. If `fmt` is set to `SECURE_ENCLAVE`, then it is the ECDSA signature over `raw_stmt` signed using $IdP_\text{ak-priv}$, formatted as a raw IEEE P1363 signature ($r \parallel s$, fixed 64 bytes for P-256 / ES256 per [RFC 7518 Section 3.4](https://www.rfc-editor.org/rfc/rfc7518#section-3.4)), encoded in Base64URL.
 
 	> **Platform Implementation Note (Apple platforms):** On Apple platforms, `SecKeyCreateSignature` produces an ASN.1 DER-encoded ECDSA signature (`kSecKeyAlgorithmECDSASignatureMessageX962SHA256`). Implementations (such as Chromium / User Agents) MUST convert this ASN.1 DER signature to the raw IEEE P1363 format ($r \parallel s$, fixed 64 bytes for P-256) before Base64URL encoding into `sig`.
+*  **att_key**: The attestation public key ($IdP_\text{ak-pub}$) as a JWK ([RFC 7517](https://www.rfc-editor.org/rfc/rfc7517)). Its `alg` member is REQUIRED and names the signature algorithm of the attestation key. Only the registration statement carries `att_key`; for a binding statement the IdP uses the key and `alg` it stored.
 *  **sub_key**: The Base64URL-encoded public key of the subject key being certified ($IdP_\text{sk-pub}$). The encoding is selected by `fmt`:
    * If `fmt` is `TPM`, it is the [TPMT\_PUBLIC](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-01.38.pdf#page=151) structure.
    * If `fmt` is `SECURE_ENCLAVE`, it is the DER-encoded `SubjectPublicKeyInfo` ([RFC 5280 Section 4.1.2.7](https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.7)).
@@ -656,10 +658,11 @@ The registration statement (`typ: "dbsc+aik"`) is the payload sent to the IdP wh
 
 To validate the registration statement, the IdP must do the following:
 
-1. Verify the challenge signature using $IdP_\text{sk-pub}$.
+1. Verify the registration statement as a DBSC proof: verify its signature with $IdP_\text{sk-pub}$, taken from its `jwk` header parameter, and verify that `jti` is the challenge the IdP sent. This signature covers `aud` and `att`.
+1. Verify that `aud` is the URL of the registration endpoint that received the statement, without its query and fragment.
+1. Take $IdP_\text{ak-pub}$ and `alg` from `att_key`. Reject the statement if `att_key` has no `alg` member.
 1. If the IdP omitted `aik_required` (the **pre-provisioned AIK in an LKH** path), verify that $IdP_\text{ak-pub}$ matches the pre-provisioned AIK of the device that authenticated during sign-in, and that `fmt` matches the format stored in that record. If either check fails, the IdP **MUST** reject the registration statement and **MUST NOT** fall back to trusting the AIK on first use.
-1. Verify that the `alg` header parameter of the registration JWS matches the expected algorithm of $IdP_\text{ak-pub}$.
-1. Verify the signature of the registration JWS with $IdP_\text{ak-pub}$, taken from its `jwk` header parameter, using `alg` ([RFC 7515 Section 5.2](https://www.rfc-editor.org/rfc/rfc7515#section-5.2)). This signature covers `aud`, `jti` and `att`, so it ties the challenge signature and the attestation statement to the same attestation key.
+1. Verify that `alg` matches the expected algorithm of $IdP_\text{ak-pub}$.
 1. Verify the attestation statement according to `fmt`:
 	* **`SECURE_ENCLAVE`**:
 		1. Decode `stmt` from Base64URL to obtain `raw_stmt`.
@@ -760,7 +763,6 @@ In the **new browser-managed AIK** path, the User Agent provides the session key
 In the **new browser-managed AIK** path, the registration statement is built as follows:
 
 1. Browser computes a new session key ($IdP_\text{sk-pub}, IdP_\text{sk-priv}$) for the IdP.
-1. Browser signs the challenge sent in the `Secure-Session-Registration` header using $IdP_\text{sk-priv}$.
 1. Browser computes a new attestation key ($IdP_\text{ak-pub}, IdP_\text{ak-priv}$) for the IdP.
 	* The attestation key should be keyed by the (IdP’s domain, session ID) pair, where the IdP's domain is the registrable domain as stated in the [DBSC session store specification](https://w3c.github.io/webappsec-dbsc/#framework-session-store).
 1. Browser computes the attestation claim (`stmt`):
@@ -768,8 +770,10 @@ In the **new browser-managed AIK** path, the registration statement is built as 
 	* For `SECURE_ENCLAVE`: Browser encodes $IdP_\text{sk-pub}$ as a DER `SubjectPublicKeyInfo`, computes `raw_stmt = concat(hash(challenge, hash_alg(alg)), hash(sub_key_bytes, hash_alg(alg)))` and Base64URL-encodes it into `stmt`.
 1. Browser computes the attestation signature (`sig`) using $IdP_\text{ak-priv}$. If `fmt` is `SECURE_ENCLAVE`, the signature MUST be formatted as a raw IEEE P1363 ECDSA signature ($r \parallel s$, fixed 64 bytes for P-256 / ES256 per RFC 7518 Section 3.4), converting from ASN.1 DER if generated via Apple's `SecKeyCreateSignature`.
 1. Browser includes the certified public key as `sub_key`, Base64URL-encoded: `TPMT_PUBLIC` for `TPM`, DER `SubjectPublicKeyInfo` for `SECURE_ENCLAVE`.
+1. Browser includes $IdP_\text{ak-pub}$ as `att_key`, a JWK with its `alg` member.
+1. Browser builds the registration statement: a DBSC proof for the challenge sent in the `Secure-Session-Registration` header, with `aud` and `att` added, signed using $IdP_\text{sk-priv}$.
 
-The response is then encoded in the format of a DBSC proof and sent to the server.
+The registration statement is then sent to the server in place of the DBSC proof.
 
 #### Delegated key generation
 
