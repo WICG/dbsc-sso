@@ -322,7 +322,7 @@ The JWS is signed with $IdP_\text{ak-priv}$, so the `alg` parameter in its heade
 
 Digests inside an attestation statement name their hash algorithm. A *tagged digest* is a [TPMT\_HA](https://trustedcomputinggroup.org/wp-content/uploads/Trusted-Platform-Module-2.0-Library-Part-2-Structures_Version-185_pub.pdf) structure: the 2-byte big-endian TPM hash algorithm identifier (`0x000B` for SHA-256, `0x000C` for SHA-384, `0x000D` for SHA-512), followed by the digest. This is how a TPM already encodes the name of the certified key in `certifyInfo.name`. Below, `tagged_hash(x)` is the tagged digest of `x`, and the party that produces the statement chooses the hash algorithm. A tagged digest *matches* an input if the IdP accepts the identified algorithm, the digest has that algorithm's length, and the digest equals the hash of the input under that algorithm. The IdP MUST NOT accept SHA-1.
 
-The key digest that the IdP shares with the RP is an RFC 7638 JWK Thumbprint in unpadded Base64URL. The IdP chooses the hash algorithm and names it in a field next to the digest (`digest_alg` in SAML, `dbsc_trusted_key_digest_alg` in OIDC). In `provider_key`, the RP puts the algorithm in front of the digest, like the digests inside attestation statements: the hash algorithm name, a colon, and the digest, for example `sha-256:NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs`. The name is a "Hash Name String" from the IANA [Named Information Hash Algorithm Registry](https://www.iana.org/assignments/named-information), as in [RFC 9278](https://www.rfc-editor.org/rfc/rfc9278) JWK Thumbprint URIs. For the algorithms that the SAML and OIDC fields can name, it is the field's value in lower case (`SHA-256` becomes `sha-256`). The User Agent reads the algorithm name from `provider_key` and computes the JWK Thumbprint of its keys with that algorithm, so it doesn't have to know the IdP's choice in advance. The User Agent and the RP MUST support `sha-256`, `sha-384` and `sha-512`. They MUST reject an algorithm that they don't support or whose output is shorter than 256 bits.
+The key digest that the IdP shares with the RP is a JWK Thumbprint and always uses SHA-256, so the browser, the LKH, the IdP and the RP compute the same digest without having to agree on an algorithm first. It is the same JWK Thumbprint that DBSC uses for `provider_key`.
 
 The attestation statement format is defined as follows depending on `fmt`. IdP session registration and RP session binding use the same attestation construction; they differ in the subject key being certified ($IdP_\text{sk-pub}$ vs. $RP_\text{sk-pub}$), in the corresponding server challenge, and in which fields are carried on the wire — the registration statement below declares `fmt` and takes `alg` from the header of the enclosing JWS, while the [binding statement](#relying-partys-session-initialization) carries neither because by then the IdP holds both as stored session state:
 
@@ -500,7 +500,7 @@ Note: The [DBSC specification](https://w3c.github.io/webappsec-dbsc/) uses `prov
 The value for this parameter is the key digest sent by the IdP. The browser will send the public key material only if all the following criteria match:
 
 * The RP's origin, as defined in [Key access control](#key-access-control), matches the origin indicated by the Identity Provider in the `target_origin` parameter of the `Secure-Session-GenerateKey` header.
-* The digest in `provider_key` equals the JWK Thumbprint of the underlying key, computed with the hash algorithm that `provider_key` names.
+* The `provider_key` parameter matches the underlying key digest, treated as an opaque string.
 
 Once the existing key is sent to the RP, the session registration flow happens in the same way as the standard DBSC.
 
@@ -511,7 +511,7 @@ RP sessions (as well as IdP sessions registered via DBSC) are standard DBSC sess
 ### Key access control and lifecycle
 
 When the Identity Provider instructs the User Agent to generate a new signing key via the `Secure-Session-GenerateKey` header, the User Agent stores the key material (or an opaque key handle / `KeyId` and $RP_\text{sk-pub}$ for LKH-managed keys) and associates it with the following metadata:
-*  **Public Key:** $RP_\text{sk-pub}$. The User Agent doesn't store a key digest. When an RP sends `provider_key`, the User Agent computes the JWK Thumbprint of each key for that **Target Origin** with the hash algorithm that `provider_key` names, for browser-managed and LKH-managed keys alike.
+*  **Key Digest:** The [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) JWK Thumbprint of $RP_\text{sk-pub}$, computed with SHA-256, as in [binding statement validation](#binding-statement-validation) (computed by the browser for browser-managed keys, or computed and returned by the LKH for LKH-managed keys, and treated by the browser as an opaque string when matching `provider_key`).
 *  **Target Origin:** The [origin](https://developer.mozilla.org/en-US/docs/Glossary/Origin) specified in the `target_origin` parameter, which is the RP origin.
 *  **Key Provider:** Whether the key is browser- or LKH-managed. In case of the latter, which LKH owns this key, as a device can have multiple ones.
 
@@ -541,7 +541,7 @@ Besides the [standard DBSC implementation](https://developer.chrome.com/docs/web
 
 #### SAML Assertion and OIDC Tokens
 
-The Identity Provider shares the trusted public key's digest (for TPM-bound sessions) or the certificate fingerprint (for mTLS-bound sessions) and the algorithm utilized (SHA-256|384|512) with the Relying Party via either SAML Assertion or OIDC Tokens, depending on which SSO protocol the RP is using.
+The Identity Provider shares the trusted public key's digest (for TPM-bound sessions) or the certificate fingerprint (for mTLS-bound sessions) and the algorithm utilized with the Relying Party via either SAML Assertion or OIDC Tokens, depending on which SSO protocol the RP is using. The key digest is always computed with SHA-256, so its algorithm field is always `SHA-256`. The field is kept so that other algorithms can be added later. The certificate fingerprint uses SHA-256, SHA-384 or SHA-512.
 
 While DBSC primarily focuses on TPM-bound keys, it also supports certificate-based binding (e.g., via mTLS) to accommodate platforms or scenarios where hardware-backed keys might not be available or as an additional layer of security. In such cases, the IdP can share the client certificate's fingerprint instead of, or in addition to, the public key digest.
 
@@ -612,7 +612,7 @@ Corresponding custom claims are present in the OIDC Token, as follows:
 	"iss": "http://idp.com",
 	...
 	"dbsc_trusted_key_digest": "nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0",
-	"dbsc_trusted_key_digest_alg": "SHA-256|384|512",
+	"dbsc_trusted_key_digest_alg": "SHA-256",
 	"dbsc_trusted_cert_fingerprint": "f3e9619a9d701a52701469e4f83d32847b2374e2593f66d48b788647097c234b",
 	"dbsc_trusted_cert_fingerprint_alg": "SHA-256|384|512"
 }
@@ -626,12 +626,12 @@ As the DBSC session registration is done asynchronously, the RP needs to keep tr
 
 #### DBSC session registration
 
-In the RP's DBSC session registration, the parameter `provider_key` must be sent in the `Secure-Session-Registration` header, which tells the browser what key the RP expects. Its value is the hash algorithm name in lower case, a colon and the trusted key digest, for example `sha-256:nZgxCylNy7jXvn4-j0DykE-TDK4W41LTffxei29e_G0` for the SAML example above. To avoid any *guessing* capabilities for malicious RPs, the User Agent only sends the key if it was assigned to the RP's origin during its creation (see [Key access control](#key-access-control)).
+In the RP's DBSC session registration, the parameter `provider_key` must be sent in the `Secure-Session-Registration` header, which tells the browser what key the RP expects. To avoid any *guessing* capabilities for malicious RPs, the User Agent only sends the key if it was assigned to the RP's origin during its creation (see [Key access control](#key-access-control)).
 
 When the User Agent responds with the DBSC registration proof (in the `Secure-Session-Response` header as a JWS):
 
 1. The RP extracts the public key (`jwk`) from the JWS header.
-2. The RP verifies that it accepts the algorithm specified by the IdP (`dbsc_trusted_key_digest_alg` in OIDC or `digest_alg` in SAML), and computes the RFC 7638 JWK Thumbprint of the extracted `jwk` with that algorithm.
+2. The RP verifies that the algorithm specified by the IdP (`dbsc_trusted_key_digest_alg` in OIDC or `digest_alg` in SAML) is `SHA-256`, and computes the RFC 7638 JWK Thumbprint of the extracted `jwk` with SHA-256.
 3. The RP verifies that this computed JWK Thumbprint matches the trusted key digest received in the IdP's assertion or token (`dbsc_trusted_key_digest` in OIDC, or the `digest` attribute of `<dbsc:TrustedKey>` in SAML).
 4. The RP verifies the JWS signature over the registration challenge to prove possession of the private key.
 
@@ -732,7 +732,7 @@ The binding statement validation is done as follows:
 		1. Decode `sig` from Base64URL and verify that the decoded signature is exactly 64 bytes in length (raw IEEE P1363 format $r \parallel s$, fixed 64 bytes for P-256 / ES256).
 		1. Verify the signature over `raw_stmt` using the loaded $IdP_\text{ak-pub}$ (converting the IEEE P1363 signature to ASN.1 DER format if required by the cryptographic verification library).
 		1. Decode `sub_key` from Base64URL to obtain the DER `SubjectPublicKeyInfo` of $RP_\text{sk-pub}$, and verify that the second tagged digest in `raw_stmt` matches `sub_key_bytes`. This is what ties the signed statement to the key the IdP is about to vouch for.
-		1. Parse the public key from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Parse the public key from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its SHA-256 digest, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 
 		> **Note:** the digest inside `raw_stmt` is *not* a JWK Thumbprint and MUST NOT be forwarded as one. It is taken over the DER `SubjectPublicKeyInfo`, whereas the RFC 7638 thumbprint is taken over the canonical JWK; the two produce different byte strings for the same key. The RP recomputes the thumbprint from the JWK it registers with DBSC, so an IdP that re-encodes the `raw_stmt` digest emits a value the RP can never match.
 	* **`TPM`**:
@@ -740,16 +740,16 @@ The binding statement validation is done as follows:
 		1. Verify that `stmt.extraData` is a tagged digest that matches `challenge`.
 		1. Decode `sub_key` as `TPMT_PUBLIC` and verify that `stmt.certifyInfo.name` is a tagged digest that matches `sub_key`. Its algorithm is the key's `nameAlg`.
 		1. Verify `sig` over `stmt` using the loaded $IdP_\text{ak-pub}$ per TPM 2.0 specs.
-		1. Extract the public key parameters from `sub_key` (`TPMT_PUBLIC`), construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Extract the public key parameters from `sub_key` (`TPMT_PUBLIC`), construct its canonical JWK representation per RFC 7638, compute its SHA-256 digest, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 	* **Other formats**:
 		1. If the IdP does not support the stored `fmt`, it **MUST** reject the binding statement.
 		1. Otherwise, the IdP verifies `stmt`, `sig`, and `sub_key` according to that format's specification, ensuring that `sig` is valid under the loaded $IdP_\text{ak-pub}$ and that the signed bytes in `stmt` commit to both `challenge` and `sub_key`.
-		1. Extract the public key parameters from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its digest with the hash algorithm that the IdP chose, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
+		1. Extract the public key parameters from `sub_key`, construct its canonical JWK representation per RFC 7638, compute its SHA-256 digest, and Base64URL-encode the result to produce the RFC 7638 JWK Thumbprint to include in the authentication token forwarded to the RP (as `dbsc_trusted_key_digest` in OIDC tokens or in `<dbsc:TrustedKey digest="...">` in SAML assertions).
 1. If present, verify any contextual attributes in `extra_claims` against IdP security policy (e.g., verifying expected helper identifiers or clean-room binding semantics). Because `extra_claims` is not covered by `sig`, the IdP **MUST NOT** trust its values for security policy decisions unless they are cryptographically authenticated (e.g., covered by the format's signed bytes or an LKH signature that also covers `challenge` and `sub_key` or their digests).
 
 #### SAML Assertions and OIDC tokens
 
-The SAML assertion or OIDC token returned to the User Agent after a successful login must contain both the trusted key digest (or certificate fingerprint) and the algorithm used (SHA-256, 384, or 512) in the fields indicated in this section.
+The SAML assertion or OIDC token returned to the User Agent after a successful login must contain both the trusted key digest (or certificate fingerprint) and the algorithm used (`SHA-256` for the key digest; SHA-256, 384, or 512 for the certificate fingerprint) in the fields indicated in this section.
 
 ### User agent
 
@@ -807,7 +807,7 @@ These brokers can hold hardware-backed pre-provisioned AIKs (or generate new AIK
 
 When a user authenticates against an IdP configured to use an LKH, the key lifecycle operates as follows:
 
-1. **Key Generation and Attestation:** The User Agent routes the key generation request directly through the platform LKH. The LKH generates a securely stored per-RP key ($RP_\text{sk}$), attests co-residency using the session's pre-provisioned AIK or new AIK (or, when `provider_session_id` is omitted for a non-DBSC bound session, using the pre-provisioned AIK resolved from the issuing request's URL), and returns the binding statement (including `sub_key` and any optional broker metadata in `extra_claims`) together with $RP_\text{sk-pub}$ and an opaque key handle / `KeyId` to the browser. If this operation fails, times out, or cannot locate a matching AIK, the User Agent **MUST NOT** fall back to a browser-managed key, as it would not match the IdP's stored AIK record.
+1. **Key Generation and Attestation:** The User Agent routes the key generation request directly through the platform LKH. The LKH generates a securely stored per-RP key ($RP_\text{sk}$), attests co-residency using the session's pre-provisioned AIK or new AIK (or, when `provider_session_id` is omitted for a non-DBSC bound session, using the pre-provisioned AIK resolved from the issuing request's URL), and returns the binding statement (including `sub_key` and any optional broker metadata in `extra_claims`) together with $RP_\text{sk-pub}$, its LKH-computed key digest (treated by the browser as an opaque string), and an opaque key handle / `KeyId` to the browser. If this operation fails, times out, or cannot locate a matching AIK, the User Agent **MUST NOT** fall back to a browser-managed key, as it would not match the IdP's stored AIK record.
 2. **Signature Generation:** Because the private key material resides in secure storage chosen by the LKH (such as a TPM or Secure Enclave), the browser does not access $IdP_\text{sk-priv}$ or $RP_\text{sk-priv}$ directly. Instead, when producing the proof for the RP's `Secure-Session-Registration` or signing periodic IdP or RP session refresh requests, the User Agent delegates signature creation to the platform LKH using the stored key handle. If signing fails during a session refresh, a transient error (e.g., a timeout or temporary helper unavailability) skips that refresh attempt, whereas a permanent error (e.g., an unrecognized or invalidated key handle) terminates the bound session.
 3. **Key Deletion:** When an IdP or RP session is terminated or the user clears browsing data or cookies for the IdP or Relying Party origin, the User Agent emits a signal to the LKH to delete the associated key handle. For RP session cleanup, the LKH **MUST** always delete the per-RP signing key ($RP_\text{sk}$). For IdP session cleanup, the LKH deletes the IdP session signing key ($IdP_\text{sk}$), while it is up to the LKH to decide whether to retain or remove the AIK ($IdP_\text{ak}$). Even if the LKH is unreachable or fails to complete the deletion, the User Agent **MUST** still discard its stored key handle and remove the bound session.
 
@@ -826,7 +826,7 @@ This is done as follows:
 		1. Depending on the mutually exclusive path established for that session:
 			* **Pre-provisioned AIK in an LKH** or **new AIK in an LKH:** If the IdP session was registered through an authorized Local Key Helper and that helper is still mapped to the issuing request's origin (the IdP origin):
 				1. Browser delegates key creation and attestation to the platform LKH, passing the challenge, the algorithm list from `Secure-Session-GenerateKey`, the RP target origin, the issuing request's URL, and the key handle of the IdP session that `provider_session_id` identifies.
-				2. The platform LKH generates $RP_\text{sk}$, attests it using the $IdP_\text{ak-priv}$ associated with that IdP session, and returns `sub_key`, `stmt`, `sig`, any `extra_claims`, together with $RP_\text{sk-pub}$ and an opaque key handle for $RP_\text{sk}$. If the LKH cannot locate the session's AIK, fails, or times out, the browser **MUST NOT** fall back to a browser-managed key, aborts the operation, and does not reply to the Identity Provider.
+				2. The platform LKH generates $RP_\text{sk}$, attests it using the $IdP_\text{ak-priv}$ associated with that IdP session, and returns `sub_key`, `stmt`, `sig`, any `extra_claims`, together with $RP_\text{sk-pub}$, its LKH-computed key digest (stored by the browser as an opaque string to match `provider_key` later), and an opaque key handle for $RP_\text{sk}$. If the LKH cannot locate the session's AIK, fails, or times out, the browser **MUST NOT** fall back to a browser-managed key, aborts the operation, and does not reply to the Identity Provider.
 			* **New browser-managed AIK:** If the IdP session was registered with a browser-managed AIK and the browser still holds that AIK:
 				1. Browser generates the per-RP key pair ($RP_\text{sk-pub}, RP_\text{sk-priv}$).
 				1. Browser computes the attestation statement (`stmt`):
@@ -838,7 +838,7 @@ This is done as follows:
 	* **`provider_session_id` is omitted (*pre-provisioned AIK in an LKH* with a non-DBSC bound session):**
 		1. Browser verifies that an authorized Local Key Helper is mapped to the issuing request's origin (the IdP origin) via enterprise policy; otherwise, the browser ignores the `Secure-Session-GenerateKey` header and does not reply to the Identity Provider.
 		1. Browser delegates key creation and attestation to the authorized platform LKH, passing the challenge, the algorithm list from `Secure-Session-GenerateKey`, the RP target origin, and the issuing request's URL.
-		1. The platform LKH resolves the pre-provisioned AIK ($IdP_\text{ak-priv}$), format, and algorithm associated with the issuing request's URL, generates $RP_\text{sk}$, attests it using $IdP_\text{ak-priv}$, and returns `sub_key`, `stmt`, `sig`, any `extra_claims`, together with $RP_\text{sk-pub}$ and an opaque key handle for $RP_\text{sk}$. If the LKH cannot find a pre-provisioned AIK associated with the issuing request's URL, fails, or times out, the browser **MUST NOT** fall back to a browser-managed key, aborts the operation, and does not reply to the Identity Provider.
+		1. The platform LKH resolves the pre-provisioned AIK ($IdP_\text{ak-priv}$), format, and algorithm associated with the issuing request's URL, generates $RP_\text{sk}$, attests it using $IdP_\text{ak-priv}$, and returns `sub_key`, `stmt`, `sig`, any `extra_claims`, together with $RP_\text{sk-pub}$, its LKH-computed key digest (RFC 7638 JWK Thumbprint, stored by the browser as an opaque string to match `provider_key` later), and an opaque key handle for $RP_\text{sk}$. If the LKH cannot find a pre-provisioned AIK associated with the issuing request's URL, fails, or times out, the browser **MUST NOT** fall back to a browser-managed key, aborts the operation, and does not reply to the Identity Provider.
 
 The resulting binding statement JSON object is Base64URL-encoded without padding and sent to the Identity Provider in the `Secure-Session-KeyBinding` header when retrying the authentication request. The header value is that string as is, not a Structured Field.
 
